@@ -461,6 +461,35 @@
           </p>
         </div>
 
+        <div class="border-t border-slate-100 pt-4 space-y-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <h3 class="font-bold text-slate-900">Audio Voice (Listen Button)</h3>
+            <button id="refreshVoicesBtn" type="button" class="text-xs font-semibold text-sky-700 hover:text-sky-900 transition">
+              ↻ Refresh
+            </button>
+          </div>
+          <p class="text-xs text-slate-500">
+            Lock in your installed Filipino/Tagalog voice here. Everything else in your app and phone stays in English.
+          </p>
+          <div class="flex flex-col sm:flex-row gap-2">
+            <select
+              id="voiceSelect"
+              aria-label="Select speech voice"
+              class="flex-1 min-w-0 px-3 py-2 rounded-xl border border-slate-300 bg-white text-xs sm:text-sm text-slate-800 focus:outline-none focus:ring-2 focus:ring-amber-400"
+            >
+              <option value="">Auto (prefer Filipino / Tagalog)</option>
+            </select>
+            <button
+              id="testVoiceBtn"
+              type="button"
+              class="shrink-0 px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold transition"
+            >
+              🔊 Test Voice
+            </button>
+          </div>
+          <p id="voiceStatusText" class="text-[11px] text-slate-500"></p>
+        </div>
+
         <div>
           <h3 class="font-bold text-slate-900 mb-1">Keyboard Shortcuts</h3>
           <ul class="text-xs text-slate-600 space-y-1">
@@ -752,7 +781,9 @@
       masteredCards: [],   // unique IDs like 'w1-d1-1'
       customWeeks: [],     // user-imported week packs
       streak: 0,
-      lastCompletedDate: null
+      lastCompletedDate: null,
+      preferredVoiceURI: '',
+      preferredVoiceName: ''
     };
 
     function getAllWeeks() {
@@ -815,7 +846,9 @@
           masteredCards: state.masteredCards,
           customWeeks: state.customWeeks,
           streak: state.streak,
-          lastCompletedDate: state.lastCompletedDate
+          lastCompletedDate: state.lastCompletedDate,
+          preferredVoiceURI: state.preferredVoiceURI || '',
+          preferredVoiceName: state.preferredVoiceName || ''
         }));
       } catch (e) {}
     }
@@ -828,15 +861,97 @@
       window._toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
     }
 
+    function isFilipinoVoice(v) {
+      return /(^|[-_])(fil|tl)([-_]|$)/i.test(v.lang || '') ||
+             /filipino|tagalog|philippines/i.test(v.name || '');
+    }
+
+    function getSortedVoices() {
+      if (!('speechSynthesis' in window)) return [];
+      const voices = window.speechSynthesis.getVoices() || [];
+      return [...voices].sort((a, b) => {
+        const aFil = isFilipinoVoice(a) ? 0 : 1;
+        const bFil = isFilipinoVoice(b) ? 0 : 1;
+        if (aFil !== bFil) return aFil - bFil;
+        return (a.lang || '').localeCompare(b.lang || '') || (a.name || '').localeCompare(b.name || '');
+      });
+    }
+
+    function resolveBestVoice() {
+      const voices = getSortedVoices();
+      if (state.preferredVoiceURI || state.preferredVoiceName) {
+        const exact = voices.find(v =>
+          (state.preferredVoiceURI && v.voiceURI === state.preferredVoiceURI) ||
+          (state.preferredVoiceName && v.name === state.preferredVoiceName)
+        );
+        if (exact) return exact;
+      }
+      return voices.find(isFilipinoVoice) || null;
+    }
+
+    function populateVoiceSelect() {
+      const select = document.getElementById('voiceSelect');
+      const status = document.getElementById('voiceStatusText');
+      if (!select || !status) return;
+
+      if (!('speechSynthesis' in window)) {
+        select.innerHTML = '<option value="">Audio not supported in this browser</option>';
+        status.textContent = 'Text-to-speech is not available in this browser.';
+        return;
+      }
+
+      const voices = getSortedVoices();
+      const filVoices = voices.filter(isFilipinoVoice);
+      const currentVal = state.preferredVoiceURI || state.preferredVoiceName || '';
+
+      let html = '<option value="">Auto (prefer Filipino / Tagalog)</option>';
+      if (filVoices.length > 0) {
+        html += '<optgroup label="Filipino / Tagalog Voices">';
+        filVoices.forEach(v => {
+          const id = v.voiceURI || v.name;
+          const sel = (id === currentVal || v.name === state.preferredVoiceName) ? 'selected' : '';
+          html += `<option value="${escapeAttr(id)}" data-name="${escapeAttr(v.name)}" ${sel}>${escapeHtml(v.name)} (${escapeHtml(v.lang)})</option>`;
+        });
+        html += '</optgroup>';
+      }
+
+      const otherVoices = voices.filter(v => !isFilipinoVoice(v));
+      if (otherVoices.length > 0) {
+        html += '<optgroup label="Other Installed Voices">';
+        otherVoices.forEach(v => {
+          const id = v.voiceURI || v.name;
+          const sel = (id === currentVal || v.name === state.preferredVoiceName) ? 'selected' : '';
+          html += `<option value="${escapeAttr(id)}" data-name="${escapeAttr(v.name)}" ${sel}>${escapeHtml(v.name)} (${escapeHtml(v.lang)})</option>`;
+        });
+        html += '</optgroup>';
+      }
+
+      select.innerHTML = html;
+
+      const active = resolveBestVoice();
+      if (filVoices.length > 0 && active) {
+        status.textContent = `Using: ${active.name} (${active.lang})`;
+      } else if (voices.length === 0) {
+        status.textContent = 'Loading device voices… tap Refresh if this stays empty.';
+      } else if (filVoices.length === 0) {
+        status.textContent = `No Filipino/Tagalog voice was exposed by this browser (${voices.length} other voices found).`;
+      } else {
+        status.textContent = `Using: ${active ? active.name + ' (' + active.lang + ')' : 'browser default'}`;
+      }
+    }
+
     function speakPhrase(text) {
       try {
         if ('speechSynthesis' in window) {
           window.speechSynthesis.cancel();
           const utter = new SpeechSynthesisUtterance(text);
-          const voices = window.speechSynthesis.getVoices();
-          const tlVoice = voices.find(v => /tl|fil/i.test(v.lang));
-          if (tlVoice) utter.voice = tlVoice;
-          utter.lang = tlVoice ? tlVoice.lang : 'fil-PH';
+          const chosen = resolveBestVoice();
+          if (chosen) {
+            utter.voice = chosen;
+            utter.lang = chosen.lang;
+          } else {
+            utter.lang = 'fil-PH';
+          }
           utter.rate = 0.85;
           window.speechSynthesis.speak(utter);
         } else {
@@ -1480,8 +1595,31 @@
     document.getElementById('openCheatSheetBtn').addEventListener('click', () => {
       confirmResetBtn.classList.add('hidden');
       resetBtn.classList.remove('hidden');
+      populateVoiceSelect();
       modal.classList.remove('hidden');
     });
+
+    document.getElementById('voiceSelect').addEventListener('change', (e) => {
+      const opt = e.target.selectedOptions[0];
+      state.preferredVoiceURI = e.target.value || '';
+      state.preferredVoiceName = opt && opt.dataset.name ? opt.dataset.name : '';
+      saveState();
+      populateVoiceSelect();
+      showToast(state.preferredVoiceName ? `Voice set to ${state.preferredVoiceName}` : 'Voice set to Auto (Filipino)');
+    });
+
+    document.getElementById('refreshVoicesBtn').addEventListener('click', () => {
+      populateVoiceSelect();
+      showToast('Voice list refreshed.');
+    });
+
+    document.getElementById('testVoiceBtn').addEventListener('click', () => {
+      speakPhrase('Magandang umaga po! Kumusta?');
+    });
+
+    if ('speechSynthesis' in window) {
+      window.speechSynthesis.onvoiceschanged = populateVoiceSelect;
+    }
     document.getElementById('closeCheatSheetBtn').addEventListener('click', () => modal.classList.add('hidden'));
     modal.addEventListener('click', (e) => { if (e.target === modal) modal.classList.add('hidden'); });
 
@@ -1505,6 +1643,7 @@
     });
 
     loadState();
+    populateVoiceSelect();
     renderAll();
   </script>
 </body>
